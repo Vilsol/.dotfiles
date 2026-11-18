@@ -10,6 +10,7 @@
   imports = [
     ./autostart.nix
     ./claude-cap.nix
+    ./claude-usage.nix
     ./dank-material-shell.nix
     ./dev.nix
     ./files.nix

@@ -1,0 +1,8 @@
+[tools]
+go = "1.26.10"
+
+[env]
+GOEXPERIMENT = "jsonv2"
+
+[tasks.build]
+run = "go build -o get-claude-usage ."
