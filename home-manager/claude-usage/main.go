@@ -24,8 +24,11 @@ import (
 
 const (
 	usageCacheTTL = 90 * time.Second
-	cacheVersion  = 3
-	litellmURL    = "https://raw.githubusercontent.com/BerriAI/litellm/main/model_prices_and_context_window.json"
+	// After a 429, skip the API until the backoff expires; polling through it keeps the limit active.
+	usageBackoffMin = 2 * time.Minute
+	usageBackoffMax = 30 * time.Minute
+	cacheVersion    = 3
+	litellmURL      = "https://raw.githubusercontent.com/BerriAI/litellm/main/model_prices_and_context_window.json"
 )
 
 var (
@@ -627,7 +630,18 @@ type apiResp struct {
 type usageCache struct {
 	CachedAt int64          `json:"cached_at"`
 	Identity string         `json:"identity"`
-	Data     jsontext.Value `json:"data"`
+	Data     jsontext.Value `json:"data,omitzero"`
+	RetryAt  int64          `json:"retry_at,omitempty"`
+	Backoff  int64          `json:"backoff,omitempty"` // seconds
+}
+
+// nextBackoff doubles the previous wait, or takes the server's Retry-After seconds, clamped to [min, max].
+func nextBackoff(prev time.Duration, retryAfter string) time.Duration {
+	d := 2 * prev
+	if s, err := strconv.Atoi(retryAfter); err == nil {
+		d = time.Duration(s) * time.Second
+	}
+	return min(max(d, usageBackoffMin), usageBackoffMax)
 }
 
 func claudeVersion() string {
@@ -674,13 +688,18 @@ func fetchUsage(credsFile, cacheFile string) usage {
 		cacheMatches = cached.Identity == credsFile
 		useCache = cacheMatches && time.Since(time.Unix(cached.CachedAt, 0)) < usageCacheTTL
 	}
+	if !cacheMatches {
+		cached = usageCache{Identity: credsFile}
+	}
 
 	var data []byte
 	switch {
 	case useCache:
 		data, u.auth = cached.Data, "ok"
+	case cacheMatches && time.Now().Unix() < cached.RetryAt:
+		data, u.auth = cached.Data, "rate_limited"
 	case creds.OAuth.Token != "":
-		code := 0
+		code, retryAfter := 0, ""
 		req, _ := http.NewRequest("GET", usageURL, nil)
 		req.Header.Set("Authorization", "Bearer "+creds.OAuth.Token)
 		req.Header.Set("Accept", "application/json")
@@ -690,19 +709,26 @@ func fetchUsage(credsFile, cacheFile string) usage {
 		var body []byte
 		if resp, err := (&http.Client{Timeout: 5 * time.Second}).Do(req); err == nil {
 			code = resp.StatusCode
+			retryAfter = resp.Header.Get("Retry-After")
 			body, _ = io.ReadAll(resp.Body)
 			resp.Body.Close()
 		}
 		var probe apiResp
 		if code == http.StatusOK && json.Unmarshal(body, &probe, jsonOpts) == nil {
 			data, u.auth = body, "ok"
-			if cb, err := json.Marshal(usageCache{time.Now().Unix(), credsFile, jsontext.Value(body)}); err == nil {
+			if cb, err := json.Marshal(usageCache{CachedAt: time.Now().Unix(), Identity: credsFile, Data: jsontext.Value(body)}); err == nil {
 				writeAtomic(cacheFile, cb)
 			}
 		} else {
 			switch {
 			case code == 429:
 				u.auth = "rate_limited"
+				b := nextBackoff(time.Duration(cached.Backoff)*time.Second, retryAfter)
+				next := cached
+				next.Backoff, next.RetryAt = int64(b/time.Second), time.Now().Add(b).Unix()
+				if cb, err := json.Marshal(next); err == nil {
+					writeAtomic(cacheFile, cb)
+				}
 			case code == 401 || code == 403:
 				u.auth = "expired"
 			case creds.OAuth.ExpiresAt != nil && *creds.OAuth.ExpiresAt > 0 && int64(*creds.OAuth.ExpiresAt) < time.Now().Unix()*1000:

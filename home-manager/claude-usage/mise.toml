@@ -6,3 +6,6 @@ GOEXPERIMENT = "jsonv2"
 
 [tasks.build]
 run = "go build -o get-claude-usage ."
+
+[tasks.test]
+run = "go test ./..."
