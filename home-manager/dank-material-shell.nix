@@ -17,21 +17,20 @@
     # cache when the app list changes) but only the island bar enables it;
     # dms-launcher-perf.patch flips its default so the modal launchers keep
     # their results too.
-    # The QML is copied into $out/share/quickshell/dms during postInstall, so
-    # patch the installed tree (postPatch runs on the Go ./core src instead).
-    package = inputs.dank-material-shell.packages.${pkgs.stdenv.hostPlatform.system}.dms-shell.overrideAttrs (old: {
-      postInstall =
-        (old.postInstall or "")
-        + ''
-          # QML is cp -r'd from the read-only store, so the dir is read-only;
-          # patch needs to write a temp file there.
-          chmod -R u+w $out/share/quickshell/dms/Modals/DLauncherV2
-          patch -p1 -d $out/share/quickshell/dms < ${./dms-launcher-perf.patch}
-        '';
-    });
-
-    # Use the recommended Quickshell from nixos-unstable.
-    quickshell.package = pkgs.quickshell;
+    # Patched in a copy of the upstream output rather than via overrideAttrs:
+    # overriding recompiles the Go binary, while the unpatched build comes from
+    # nix-cache.duxlabs.dev. The copy keeps upstream's name so the store path
+    # length matches and the self-references (bin/dms wrapper, dms.service) can
+    # be rewritten in place.
+    package = let
+      upstream = inputs.dank-material-shell.packages.${pkgs.stdenv.hostPlatform.system}.dms-shell;
+    in
+      pkgs.runCommand upstream.name {inherit (upstream) meta;} ''
+        cp -a ${upstream} $out
+        chmod -R u+w $out
+        grep -rlF ${upstream} $out | xargs -r sed -i "s|${upstream}|$out|g"
+        patch --no-backup-if-mismatch -p1 -d $out/share/quickshell/dms < ${./dms-launcher-perf.patch}
+      '';
 
     # Start with defaults (top bar by default). Tweak in
     # ~/.config/DankMaterialShell/settings.json or via this attrset later.
@@ -736,4 +735,3 @@
   "configVersion": 11
 }
 */
-
