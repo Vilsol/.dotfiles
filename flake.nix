@@ -100,6 +100,22 @@
       url = "github:Vilsol/klados";
       inputs.nixpkgs.follows = "nixpkgs";
     };
+
+    screepy = {
+      url = "github:erencanucarr/screepy";
+      inputs.nixpkgs.follows = "nixpkgs";
+    };
+
+    nixcord = {
+      url = "github:4evy/nixcord";
+      inputs.nixpkgs.follows = "nixpkgs";
+    };
+
+    # Local checkout; run `nix flake update nv2ram` after changing it.
+    nv2ram = {
+      url = "path:/home/vilsol/Projects/Vilsol/nv2ram";
+      inputs.nixpkgs.follows = "nixpkgs";
+    };
   };
 
   outputs = {
