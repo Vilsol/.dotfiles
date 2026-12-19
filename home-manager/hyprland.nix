@@ -114,4 +114,21 @@
       };
     };
   };
+
+  # Wine/Proton only speak XEmbed for tray icons; without an X11 tray owner they
+  # fall back to a tiny standalone window. This bridges them into the DMS (SNI) tray.
+  # Must be up before the Wine app starts, which only probes for a tray at launch.
+  systemd.user.services.xembedsniproxy = {
+    Unit = {
+      Description = "XEmbed to StatusNotifierItem tray proxy";
+      PartOf = ["graphical-session.target"];
+      After = ["graphical-session.target"];
+    };
+    Service = {
+      ExecStart = "${pkgs.kdePackages.plasma-workspace}/bin/xembedsniproxy";
+      Restart = "on-failure";
+      RestartSec = 5;
+    };
+    Install.WantedBy = ["graphical-session.target"];
+  };
 }
