@@ -40,4 +40,26 @@ inputs: [
       sphinxBuilders = "html man";
     });
   })
+
+  # Discord 1.0.171 dropped the legacy module updater, so the modules
+  # nixpkgs stages are never put on the require path ("Cannot find
+  # module 'discord_desktop_core'"). build_info's disableUpdater +
+  # localModulesRoot makes it load them directly. Drop once
+  # nixpkgs#587050 closes.
+  (final: prev: {
+    discord = prev.discord.override {
+      unwrappedDiscord = prev.discord.unwrappedDiscord.overrideAttrs (old: {
+        nativeBuildInputs = old.nativeBuildInputs ++ [final.jq];
+        postInstall =
+          (old.postInstall or "")
+          + ''
+            for app in $out/opt/*/; do
+              jq --arg root "''${app}modules" '. + { disableUpdater: true, localModulesRoot: $root }' \
+                "$app/resources/build_info.json" > build_info.json
+              install -m444 build_info.json "$app/resources/build_info.json"
+            done
+          '';
+      });
+    };
+  })
 ]
