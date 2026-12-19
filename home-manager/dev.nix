@@ -4,11 +4,7 @@
   ...
 }: {
   home.packages = with pkgs; [
-    # bazelisk 1.29.0 ships a stray bin/sha256sum that collides with
-    # uutils-coreutils-noprefix; let uutils win.
-    (lib.lowPrio bazelisk)
     docker-compose
-    evans
     gh
     go
     jdk21
@@ -25,5 +21,6 @@
     obscura
     inputs.witr.packages.${pkgs.stdenv.hostPlatform.system}.default
     inputs.klados.packages.${pkgs.stdenv.hostPlatform.system}.default
+    herdr-desktop
   ];
 }
