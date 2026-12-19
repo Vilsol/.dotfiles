@@ -23,10 +23,13 @@
     ];
   };
 
-  services.scx = {
+  services.scx-loader = {
     enable = true;
-    scheduler = "scx_lavd";
-    # lavd ignores cgroup cpu.max unless asked; claude-cap's CPU caps depend on it.
-    extraArgs = ["--enable-cpu-bw"];
+    config = {
+      default_sched = "scx_lavd";
+      # lavd ignores cgroup cpu.max unless asked; claude-cap's CPU caps depend on it.
+      # A non-empty mode list replaces scx_loader's built-in Auto flags (--autopilot).
+      scheds.scx_lavd.auto_mode = ["--enable-cpu-bw"];
+    };
   };
 }
