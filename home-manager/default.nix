@@ -11,6 +11,7 @@
     ./autostart.nix
     ./claude-cap.nix
     ./claude-usage.nix
+    ./nv2ram.nix
     ./dank-material-shell.nix
     ./dev.nix
     ./files.nix

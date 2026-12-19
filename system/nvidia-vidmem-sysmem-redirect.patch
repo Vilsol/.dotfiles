@@ -1,0 +1,248 @@
+diff --git a/src/nvidia/inc/kernel/mem_mgr/memacct.h b/src/nvidia/inc/kernel/mem_mgr/memacct.h
+index 0090bdf5..d84b6296 100644
+--- a/src/nvidia/inc/kernel/mem_mgr/memacct.h
++++ b/src/nvidia/inc/kernel/mem_mgr/memacct.h
+@@ -47,4 +47,7 @@ NV_STATUS memacctInitGpuInfo(OBJGPU *pGpu);
+ void memacctRemoveGpu(OBJGPU *pGpu);
+ NvCgroupImpl memacctActiveImplementation(void);
+ 
++// Whether hard-limited video memory requests are retried from system memory
++NvBool memacctSysmemRedirectEnabled(void);
++
+ #endif
+diff --git a/src/nvidia/interface/nvrm_registry.h b/src/nvidia/interface/nvrm_registry.h
+index eb6baafd..205c7c74 100644
+--- a/src/nvidia/interface/nvrm_registry.h
++++ b/src/nvidia/interface/nvrm_registry.h
+@@ -3827,6 +3827,17 @@
+ #define NV_REG_STR_MEMACCT_MODE_NO_OVERRIDE (0x00000003)
+ #define NV_REG_STR_MEMACCT_FALLBACK_DEFAULT NV_REG_STR_MEMACCT_MODE_NO_OVERRIDE
+ 
++//
++// Type DWORD
++// Regkey to serve a user client's video memory request from system memory
++// when memory accounting rejects it with the hard limit, instead of failing it.
++// Requests that cannot live in system memory still fail.
++//
++#define NV_REG_STR_MEMACCT_SYSMEM_REDIRECT          "RmMemacctSysmemRedirect"
++#define NV_REG_STR_MEMACCT_SYSMEM_REDIRECT_DISABLE  (0x00000000)
++#define NV_REG_STR_MEMACCT_SYSMEM_REDIRECT_ENABLE   (0x00000001)
++#define NV_REG_STR_MEMACCT_SYSMEM_REDIRECT_DEFAULT  NV_REG_STR_MEMACCT_SYSMEM_REDIRECT_DISABLE
++
+ // Type DWORD
+ // 0 - SEC2 SPDM heartbeat force disabled
+ // 1 - SEC2 SPDM heartbeat is allowed to enable (default)
+diff --git a/src/nvidia/src/kernel/mem_mgr/memacct.c b/src/nvidia/src/kernel/mem_mgr/memacct.c
+index e607bb8c..3c7e3453 100644
+--- a/src/nvidia/src/kernel/mem_mgr/memacct.c
++++ b/src/nvidia/src/kernel/mem_mgr/memacct.c
+@@ -25,6 +25,7 @@
+ #include "gpu/mem_mgr/mem_mgr.h"
+ #include "rmapi/client.h"
+ #include "gpu/gpu.h"
++#include "nvrm_registry.h"
+ 
+ typedef struct ClientGroupLimits
+ {
+@@ -52,6 +53,7 @@ MAKE_MAP(GpuRegionMapType, GpuRegion);
+ static struct {
+     GpuRegionMapType GpuRegionMap;
+     NvCgroupImpl impl;
++    NvBool bSysmemRedirect;
+     PORT_MUTEX *mutex;
+ } g_memacct;
+ 
+@@ -418,7 +420,13 @@ cleanup:
+ 
+ static void memacctOneTimeSetup(void)
+ {
++    NvU32 data = NV_REG_STR_MEMACCT_SYSMEM_REDIRECT_DEFAULT;
++
+     g_memacct.impl = osCgroupImplementation();
++
++    osReadRegistryDword(NULL, NV_REG_STR_MEMACCT_SYSMEM_REDIRECT, &data);
++    g_memacct.bSysmemRedirect = (g_memacct.impl != CGROUP_IMPL_NONE) &&
++                                (data == NV_REG_STR_MEMACCT_SYSMEM_REDIRECT_ENABLE);
+     if ((g_memacct.mutex == NULL) && (g_memacct.impl != CGROUP_IMPL_NONE))
+     {
+         PORT_MEM_ALLOCATOR *allocator = portMemAllocatorGetGlobalNonPaged();
+@@ -432,6 +440,11 @@ NvCgroupImpl memacctActiveImplementation(void)
+     return g_memacct.impl;
+ }
+ 
++NvBool memacctSysmemRedirectEnabled(void)
++{
++    return g_memacct.bSysmemRedirect;
++}
++
+ NV_STATUS memacctInitGpuInfo(OBJGPU *pGpu)
+ {
+     NvU64 id;
+diff --git a/src/nvidia/src/kernel/mem_mgr/video_mem.c b/src/nvidia/src/kernel/mem_mgr/video_mem.c
+index 87e0f607..14dafe42 100644
+--- a/src/nvidia/src/kernel/mem_mgr/video_mem.c
++++ b/src/nvidia/src/kernel/mem_mgr/video_mem.c
+@@ -625,8 +625,16 @@ vidmemConstruct_IMPL
+ 
+     if (!IS_MIG_ENABLED(pGpu))
+     {
+-        NV_CHECK_OK_OR_RETURN(LEVEL_ERROR,
+-            memacctTryCharge(pRmClient, pGpu->gpuId, pAllocData->size, &pMemory->pCharge));
++        rmStatus = memacctTryCharge(pRmClient, pGpu->gpuId, pAllocData->size, &pMemory->pCharge);
++
++        // the RM API layer retries this request from system memory
++        if ((rmStatus == NV_ERR_RESOURCE_ACCOUNTING_HARD_LIMIT_EXCEEDED) &&
++            memacctSysmemRedirectEnabled())
++        {
++            return rmStatus;
++        }
++
++        NV_CHECK_OK_OR_RETURN(LEVEL_ERROR, rmStatus);
+     }
+ 
+     if (pCallContext->secInfo.privLevel >= RS_PRIV_LEVEL_KERNEL)
+diff --git a/src/nvidia/src/kernel/rmapi/alloc_free.c b/src/nvidia/src/kernel/rmapi/alloc_free.c
+index 76c81b72..eec4512a 100644
+--- a/src/nvidia/src/kernel/rmapi/alloc_free.c
++++ b/src/nvidia/src/kernel/rmapi/alloc_free.c
+@@ -40,7 +40,10 @@
+ #include "kernel/gpu/mig_mgr/kernel_mig_manager.h"
+ 
+ #include "gpu/device/device.h"
++#include "mem_mgr/memacct.h"
+ #include "class/cl0080.h"
++#include "class/cl003e.h" // NV01_MEMORY_SYSTEM
++#include "class/cl0040.h" // NV01_MEMORY_LOCAL_USER
+ #include "class/clc372sw.h"
+ 
+ #include "class/cl83de.h" // GT200_DEBUGGER
+@@ -686,6 +689,93 @@ _serverAllocValidatePrivilege
+     return NV_OK;
+ }
+ 
++//
++// A user client's video memory request that memory accounting rejected with the
++// hard limit is rewritten into a system memory request, so the caller gets a
++// SystemMemory object instead of an error (NV_REG_STR_MEMACCT_SYSMEM_REDIRECT).
++// Returns NV_FALSE when the request has to stay in video memory.
++//
++static NvBool
++_rmAllocRedirectVidmemToSysmem
++(
++    RS_RES_ALLOC_PARAMS               *pRmAllocParams,
++    RsResourceRef                     *pParentRef,
++    const NV_MEMORY_ALLOCATION_PARAMS *pOrig
++)
++{
++    NV_MEMORY_ALLOCATION_PARAMS *pAllocData = pRmAllocParams->pAllocParams;
++    const NvU32 pinnedFlags = NVOS32_ALLOC_FLAGS_FIXED_ADDRESS_ALLOCATE |
++                              NVOS32_ALLOC_FLAGS_USE_BEGIN_END |
++                              NVOS32_ALLOC_FLAGS_PERSISTENT_VIDMEM |
++                              NVOS32_ALLOC_FLAGS_TURBO_CIPHER_ENCRYPTED |
++                              NVOS32_ALLOC_FLAGS_VIRTUAL |
++                              NVOS32_ALLOC_FLAGS_EXTERNALLY_MANAGED |
++                              NVOS32_ALLOC_FLAGS_PROTECTED |
++                              NVOS32_ALLOC_FLAGS_WPR1 |
++                              NVOS32_ALLOC_FLAGS_WPR2;
++
++    // SystemMemory only parents to a Device; kernel clients (nvkms, UVM) keep vidmem
++    if ((pRmAllocParams->pSecInfo->privLevel >= RS_PRIV_LEVEL_KERNEL) ||
++        (pRmAllocParams->pSrcRef != NULL) ||
++        (pParentRef == NULL) ||
++        (pParentRef->internalClassId != classId(Device)))
++    {
++        return NV_FALSE;
++    }
++
++    if ((pOrig->flags & pinnedFlags) || (pOrig->hVASpace != 0))
++        return NV_FALSE;
++
++    // display (ISO) surfaces cannot be scanned out of system memory
++    if ((pOrig->type == NVOS32_TYPE_PRIMARY) ||
++        (pOrig->type == NVOS32_TYPE_VIDEO) ||
++        (pOrig->type == NVOS32_TYPE_CURSOR) ||
++        (pOrig->type == NVOS32_TYPE_PMA))
++    {
++        return NV_FALSE;
++    }
++
++    if (!FLD_TEST_DRF(OS32, _ATTR, _LOCATION, _VIDMEM, pOrig->attr) ||
++        FLD_TEST_DRF(OS32, _ATTR, _PHYSICALITY, _CONTIGUOUS, pOrig->attr) ||
++        FLD_TEST_DRF(OS32, _ATTR, _COMPR, _REQUIRED, pOrig->attr) ||
++        FLD_TEST_DRF(OS32, _ATTR, _ZCULL, _REQUIRED, pOrig->attr) ||
++        FLD_TEST_DRF(OS32, _ATTR, _FORMAT, _SWIZZLED, pOrig->attr) ||
++        FLD_TEST_DRF(OS32, _ATTR, _ALLOCATE_FROM_RESERVED_HEAP, _YES, pOrig->attr))
++    {
++        return NV_FALSE;
++    }
++
++    if (FLD_TEST_DRF(OS32, _ATTR2, _ISO, _YES, pOrig->attr2) ||
++        FLD_TEST_DRF(OS32, _ATTR2, _NISO_DISPLAY, _YES, pOrig->attr2) ||
++        FLD_TEST_DRF(OS32, _ATTR2, _USE_SCANOUT_CARVEOUT, _TRUE, pOrig->attr2) ||
++        FLD_TEST_DRF(OS32, _ATTR2, _ALLOCATE_FROM_SUBHEAP, _YES, pOrig->attr2) ||
++        FLD_TEST_DRF(OS32, _ATTR2, _MEMORY_PROTECTION, _PROTECTED, pOrig->attr2) ||
++        FLD_TEST_DRF(OS32, _ATTR2, _INTERNAL, _YES, pOrig->attr2) ||
++        !FLD_TEST_DRF(OS32, _ATTR2, _ENABLE_LOCALIZED_MEMORY, _DEFAULT, pOrig->attr2))
++    {
++        return NV_FALSE;
++    }
++
++    // drop whatever the failed vidmem attempt wrote into the in/out params
++    *pAllocData = *pOrig;
++
++    pAllocData->attr = FLD_SET_DRF(OS32, _ATTR, _LOCATION, _PCI, pAllocData->attr);
++    pAllocData->attr = FLD_SET_DRF(OS32, _ATTR, _COMPR, _NONE, pAllocData->attr);
++    pAllocData->attr = FLD_SET_DRF(OS32, _ATTR, _ZCULL, _NONE, pAllocData->attr);
++
++    // 0 is "unspecified" for vidmem but means uncached CPU pages for sysmem
++    if (FLD_TEST_DRF(OS32, _ATTR, _COHERENCY, _UNCACHED, pAllocData->attr))
++        pAllocData->attr = FLD_SET_DRF(OS32, _ATTR, _COHERENCY, _CACHED, pAllocData->attr);
++
++    pRmAllocParams->externalClassId = NV01_MEMORY_SYSTEM;
++
++    NV_PRINTF(LEVEL_INFO,
++              "vidmem over hard limit, retrying from sysmem: size 0x%llx type %u attr 0x%x attr2 0x%x flags 0x%x\n",
++              pOrig->size, pOrig->type, pOrig->attr, pOrig->attr2, pOrig->flags);
++
++    return NV_TRUE;
++}
++
+ NV_STATUS
+ serverAllocResourceUnderLock
+ (
+@@ -708,6 +798,10 @@ serverAllocResourceUnderLock
+     LOCK_ACCESS_TYPE         resLockAccess = LOCK_ACCESS_WRITE;
+     OBJGPU                  *pGpu = NULL;
+     NvBool                   bClearRecursiveStateFlag = NV_FALSE;
++    NV_MEMORY_ALLOCATION_PARAMS vidmemParams;
++    NvBool                   bVidmemAlloc = (pRmAllocParams->externalClassId == NV01_MEMORY_LOCAL_USER) &&
++                                            (pRmAllocParams->pAllocParams != NULL) &&
++                                            memacctSysmemRedirectEnabled();
+ 
+     if (!pServer->bConstructed)
+         return NV_ERR_NOT_READY;
+@@ -869,7 +963,24 @@ serverAllocResourceUnderLock
+         pRmAllocParams->pRightsRequired = &rightsRequired;
+     }
+ 
++    if (bVidmemAlloc)
++        vidmemParams = *(NV_MEMORY_ALLOCATION_PARAMS *)pRmAllocParams->pAllocParams;
++
+     status = clientAllocResource(pClient, &g_resServ, pRmAllocParams);
++
++    if ((status == NV_ERR_RESOURCE_ACCOUNTING_HARD_LIMIT_EXCEEDED) && bVidmemAlloc &&
++        _rmAllocRedirectVidmemToSysmem(pRmAllocParams, pParentRef, &vidmemParams))
++    {
++        status = clientAllocResource(pClient, &g_resServ, pRmAllocParams);
++        if (status != NV_OK)
++        {
++            // report the original failure, with the request as the caller sent it
++            *(NV_MEMORY_ALLOCATION_PARAMS *)pRmAllocParams->pAllocParams = vidmemParams;
++            pRmAllocParams->externalClassId = NV01_MEMORY_LOCAL_USER;
++            status = NV_ERR_RESOURCE_ACCOUNTING_HARD_LIMIT_EXCEEDED;
++        }
++    }
++
+     if (status != NV_OK)
+         goto done;
+ 
