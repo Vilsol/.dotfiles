@@ -4,8 +4,6 @@ in {
   users.extraGroups.vboxusers.members = ["vilsol"];
   users.groups.libvirtd.members = ["vilsol"];
 
-  programs.virt-manager.enable = true;
-
   virtualisation = {
     virtualbox = {
       host = {
