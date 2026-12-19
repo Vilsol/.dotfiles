@@ -38,10 +38,7 @@
 
   home.packages = with pkgs; [
     wofi
-    swappy
     wl-clipboard
-    grim
-    slurp
     waybar-mpris
     # Lock screen script that handles border hiding/restoring
     (writeShellScriptBin "lock-screen" ''
@@ -90,7 +87,11 @@
 
   imports = [
     inputs.hyprshell.homeModules.hyprshell
+    inputs.screepy.homeManagerModules.default
   ];
+
+  programs.screepy.enable = true;
+
   programs.hyprshell = {
     enable = false;
     systemd.args = "-v";

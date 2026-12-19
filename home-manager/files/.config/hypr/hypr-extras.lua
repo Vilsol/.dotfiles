@@ -200,11 +200,11 @@ hl.bind("SUPER + W",
     hl.dsp.exec_cmd("hyprctl activewindow -j | jq --sort-keys | wl-copy"),
     { description = "Window info" })
 
--- Screenshots with Swappy annotation
-hl.bind("Print",         hl.dsp.exec_cmd("grim -g \"$(slurp)\" - | swappy -f -"))
-hl.bind("SHIFT + Print", hl.dsp.exec_cmd(
-    "grim -g \"$(hyprctl activewindow -j | jq -r '\"\\(.at[0]),\\(.at[1]) \\(.size[0])x\\(.size[1])\"')\" - | swappy -f -"))
-hl.bind("CTRL + Print",  hl.dsp.exec_cmd("grim - | swappy -f -"))
+-- Screenshots (screepy)
+hl.bind("Print",         hl.dsp.exec_cmd("screepy open"))
+hl.bind("SHIFT + Print", hl.dsp.exec_cmd("screepy screen"))
+hl.bind("CTRL + Print",  hl.dsp.exec_cmd("screepy record"))
+hl.layer_rule({ match = { namespace = "^screepy" }, no_anim = true })
 
 -- Warp terminal
 hl.bind("SHIFT + ALT + T",
