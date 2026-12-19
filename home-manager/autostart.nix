@@ -2,6 +2,7 @@
   lib,
   pkgs,
   config,
+  osConfig,
   ...
 }: let
   # The .desktop file name is spelled out instead of discovered with readDir:
@@ -11,7 +12,7 @@
   autostartPrograms =
     [
       {
-        package = pkgs._1password-gui;
+        package = osConfig.programs._1password-gui.package;
         desktopFile = "1password.desktop";
       }
     ]
