@@ -75,23 +75,31 @@ in {
 
   systemd.user.slices.claude = {
     Unit.Description = "Claude Code and everything it starts";
+    # The default (stop-start) would kill every running session on a switch that changes this unit.
+    Unit.X-SwitchMethod = "keep-old";
     Slice = {
       CPUWeight = 20;
-      MemoryHigh = "36G";
+      # No MemoryHigh: it throttles without ever OOM-killing, which froze every session for 46 minutes.
       MemoryMax = "40G";
       MemorySwapMax = 0;
     };
   };
 
   # Start claude inside claude.slice; a claude already inside it (a nested shell) runs as is.
+  # OOMPolicy=continue: the default (stop) ends the whole session when one process in it is OOM-killed.
   programs.zsh.initContent = ''
     claude() {
       if grep -q '/claude\.slice/' /proc/self/cgroup; then
         command claude "$@"
       else
-        systemd-run --user --scope --slice=claude.slice --collect -q -- claude "$@"
+        systemd-run --user --scope --slice=claude.slice --collect -q -p OOMPolicy=continue -- claude "$@"
       fi
     }
+  '';
+
+  # Commands claude runs are OOM-killed before claude itself.
+  programs.zsh.envExtra = ''
+    if [[ -n "$CLAUDECODE" ]]; then echo 600 >/proc/self/oom_score_adj; fi
   '';
 
   # gamemode reads this per-user file as well as /etc/gamemode.ini.
